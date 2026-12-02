@@ -188,10 +188,12 @@ runs:
         read -r -a values_file_args <<< "$VALUES_FILE"
 
         # Ephemeral releases with unchanged values files reuse the release's stored
-        # values so ad-hoc overrides (helm upgrade --reuse-values --set ...) survive
-        # redeploys. Any change to the values files resets the release to committed state.
+        # values so ad-hoc overrides (helm upgrade --reset-then-reuse-values --set ...)
+        # survive redeploys. Any change to the values files resets the release to
+        # committed state. --reset-then-reuse-values rather than --reuse-values so the
+        # new chart's defaults still apply - --reuse-values keeps the old chart's
         if [[ "$REUSE_STORED_VALUES" == "true" ]]; then
-          values_args=(--reuse-values)
+          values_args=(--reset-then-reuse-values)
         else
           values_args=(--reset-values --values "$HELM_DIR/values-$ENVIRONMENT.yaml")
           values_args+=("${allowlist_groups_args[@]}")

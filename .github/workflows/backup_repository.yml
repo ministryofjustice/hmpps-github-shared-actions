@@ -17,7 +17,12 @@ jobs:
       SP_CLIENT_SECRET: ${{ secrets.SHAREPOINT_CLIENT_SECRET }}
       AZ_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
     steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
       - name: Backup repository to SharePoint
-        uses: ministryofjustice/hmpps-github-shared-actions/.github/actions/sharepoint_repository_backup@c241b9febb7a4fc11e88d0e781cbdfcf8abd84a5 # v1.0.17
+        uses: ./.github/actions/sharepoint_repository_backup
         with:
           retention_count: 5 # optional, defaults to 5

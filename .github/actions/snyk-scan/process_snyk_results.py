@@ -359,10 +359,44 @@ def ui_tags(vuln: Dict[str, Any]) -> List[str]:
   return unique_strings(tags)
 
 
+def _is_valid_fix(fix: Any) -> bool:
+  if not isinstance(fix, dict):
+    return False
+  for change in fix.get("artifactChanges") or []:
+    for replacement in (change or {}).get("replacements") or []:
+      inserted = (replacement or {}).get("insertedContent")
+      if isinstance(inserted, dict) and not isinstance(inserted.get("text", ""), str):
+        return False
+  return True
+
+
+def drop_invalid_fixes(results: List[Any]) -> int:
+  # Snyk CLI emits `insertedContent.text: false` (and "Upgrade to false") when a
+  # vulnerability's upgradePath[1] is `false`, i.e. no upgrade is available.
+  # upload-sarif rejects the whole file for this, so drop those fixes.
+  dropped = 0
+  for result in results:
+    if not isinstance(result, dict) or not isinstance(result.get("fixes"), list):
+      continue
+    valid = [fix for fix in result["fixes"] if _is_valid_fix(fix)]
+    dropped += len(result["fixes"]) - len(valid)
+    if valid:
+      result["fixes"] = valid
+    else:
+      del result["fixes"]
+  return dropped
+
+
 def normalize_sarif(doc: Dict[str, Any]) -> Dict[str, Any]:
   doc["version"] = doc.get("version") or "2.1.0"
 
   runs = doc.get("runs") if isinstance(doc.get("runs"), list) else []
+  for run in runs:
+    if isinstance(run, dict) and isinstance(run.get("results"), list):
+      dropped = drop_invalid_fixes(run["results"])
+      if dropped:
+        print(f"Removed {dropped} invalid SARIF fix(es) with non-string insertedContent.text")
+
   if len(runs) <= 1:
     if not runs:
       doc["runs"] = [

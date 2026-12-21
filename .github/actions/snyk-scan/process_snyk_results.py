@@ -880,7 +880,7 @@ def prepare_summary() -> None:
     if top_findings:
       slack_summary += f'\nFindings:\n{top_findings}'
 
-    if len(slack_summary) > 3000:
+    if len(slack_summary) > 2000:
       slack_summary = (
         slack_summary[:2000] + '\n...[truncated due to Slack message length limit]'
       )

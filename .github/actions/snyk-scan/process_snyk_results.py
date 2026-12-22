@@ -880,9 +880,9 @@ def prepare_summary() -> None:
     if top_findings:
       slack_summary += f'\nFindings:\n{top_findings}'
 
-    if len(slack_summary) > 2500:
+    if len(slack_summary) > 1500:
       slack_summary = (
-        slack_summary[:2500] + '\n...[truncated due to Slack message length limit]'
+        slack_summary[:1500] + '\n...[truncated due to Slack message length limit]'
       )
   else:
     slack_summary = 'No vulnerabilities found'

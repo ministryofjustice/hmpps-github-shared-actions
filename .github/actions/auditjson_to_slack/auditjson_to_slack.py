@@ -1,11 +1,27 @@
 import sys
 import json
+import math
 import os
 from prettytable import PrettyTable
 
 
 def eprint(*args, **kwargs):
   print(*args, file=sys.stderr, **kwargs)
+
+
+def safe_cvss_sort(score):
+  if score is None:
+    return (1, 0)
+  try:
+    if isinstance(score, bool):
+      raise ValueError('boolean is not a CVSS score')
+    numeric_score = float(score)
+    if not math.isfinite(numeric_score):
+      raise ValueError('CVSS score is not finite')
+    return (0, -numeric_score)
+  except (TypeError, ValueError, OverflowError):
+    eprint(f'Invalid CVSS score {score!r}; sorting it last')
+    return (1, 0)
 
 
 def generate_table(data):
@@ -24,7 +40,7 @@ def generate_table(data):
         row.get('url'),
       ]
     )
-  rows.sort(key=lambda x: (x[3] is None, -(x[3] or 0), x[0], x[1]))
+  rows.sort(key=lambda x: (safe_cvss_sort(x[3]), str(x[0]), x[1]))
   for row in rows:
     t.add_row(row)
   t.del_column('SeverityNum')
@@ -63,6 +79,8 @@ def main():
     module = results.get('name')
     paths = '\n'.join(results.get('nodes'))
     for source in results.get('via'):
+      if isinstance(source, str):
+        continue
       try:
         result_list.append(
           {

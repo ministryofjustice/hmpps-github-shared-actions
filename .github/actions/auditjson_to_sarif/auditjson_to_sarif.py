@@ -79,7 +79,6 @@ def main():
         'name': 'LanguageSpecificPackageVulnerability',
         'shortDescription': {'text': via['title']},
         'defaultConfiguration': {'level': level},
-        'helpUri': via['url'],
         'properties': {
           'precision': 'very-high',
           'security-severity': str(via['cvss']['score']),
@@ -91,6 +90,11 @@ def main():
           ],
         },
       }
+      url = via.get('url')
+      if url is not None:
+        if not isinstance(url, str):
+          raise ValueError(f'Invalid advisory url for {each_result_key}: {url!r}')
+        rules_dict['helpUri'] = url
       rules_list.append(rules_dict)
       result_dict = {
         'ruleId': via['cwe'][0],

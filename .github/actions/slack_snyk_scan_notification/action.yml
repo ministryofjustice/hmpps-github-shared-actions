@@ -63,8 +63,10 @@ runs:
     - name: Resolve summary text
       id: resolve-summary
       shell: bash
+      env:
+        INPUT_SUMMARY: ${{ inputs.summary }}
       run: |
-        resolved_summary="${{ inputs.summary }}"
+        resolved_summary="$INPUT_SUMMARY"
 
         generated_summary=""
         generated_findings=""
@@ -214,8 +216,22 @@ runs:
       if: steps.resolve-summary.outputs.summary != ''
       id: prepare-summary
       shell: bash
+      env:
+        SUMMARY: ${{ steps.resolve-summary.outputs.summary }}
       run: |
-        summary_json=$(printf '%s' "${{ steps.resolve-summary.outputs.summary }}" | jq -Rs '"*Summary*\n```\n" + (gsub("\\r"; "")) + "\n```"')
+        summary_json=$(printf '%s' "$SUMMARY" | jq -Rs '
+          def truncate_bytes($limit):
+            .[:$limit] | until(utf8bytelength <= $limit; .[:-1]);
+          "*Summary*\n```\n" as $prefix
+          | "\n```" as $suffix
+          | "\n...[truncated due Slack message length limit]" as $notice
+          | gsub("\\r"; "")
+          | if (($prefix + . + $suffix) | utf8bytelength) > 3000 then
+              $prefix + truncate_bytes(3000 - (($prefix + $notice + $suffix) | utf8bytelength)) + $notice + $suffix
+            else
+              $prefix + . + $suffix
+            end
+        ')
         echo "summary_json=${summary_json}" >> "$GITHUB_OUTPUT"
 
     - uses: slackapi/slack-github-action@03ea5433c137af7c0495bc0cad1af10403fc800c # v3.0.2

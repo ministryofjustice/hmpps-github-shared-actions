@@ -148,19 +148,23 @@ runs:
                   id: (.id // "issue"),
                   severity: sev(.),
                   component: ((.packageName // .name // "unknown") + "@" + (.version // "unknown")),
-                  cve: (((.identifiers.CVE // []) | map(tostring) | unique) | join(", ")),
+                  cve: ((.identifiers.CVE // []) | map(tostring) | unique),
                   disclosure: ((.disclosureTime // .publicationTime // .creationTime // "") | tostring | .[0:10])
                 })
               | map(select(.severity == "critical" or .severity == "high"))
-              | unique_by(.id + "|" + .severity + "|" + .component + "|" + .cve + "|" + .disclosure)
+              | unique_by(.id + "|" + .severity + "|" + .component + "|" + (.cve | join(", ")) + "|" + .disclosure)
               | sort_by(rank(.severity), .id)
               as $all_findings
               | def cell: tostring | gsub("[\r\n]"; " ") | gsub("[|]"; "\\|");
+              def snyk_link:
+                if test("^SNYK-[A-Za-z0-9-]+$") then "[\(.)](https://security.snyk.io/vuln/\(.))" else cell end;
+              def cve_link:
+                if test("^CVE-[0-9]{4}-[0-9]{4,}$") then "[\(.)](https://www.cve.org/CVERecord?id=\(.))" else cell end;
               if ($all_findings | length) == 0 then ""
                 else
                   "| Severity | ID | Component | CVE | Disclosure |\n"
                   + "| --- | --- | --- | --- | --- |\n"
-                  + ($all_findings | map("| " + (.severity | cell) + " | " + (.id | cell) + " | " + (.component | cell) + " | " + (if .cve == "" then "n/a" else .cve | cell end) + " | " + (if .disclosure == "" then "n/a" else .disclosure | cell end) + " |") | join("\n"))
+                  + ($all_findings | map("| " + (.severity | cell) + " | " + (.id | snyk_link) + " | " + (.component | cell) + " | " + (.cve | if length == 0 then "n/a" else map(cve_link) | join(", ") end) + " | " + (if .disclosure == "" then "n/a" else .disclosure | cell end) + " |") | join("\n"))
                 end
             ' snyk-results.json) || echo "::warning::Could not generate Snyk findings table from JSON." >&2
         fi

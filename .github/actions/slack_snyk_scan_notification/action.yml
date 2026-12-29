@@ -63,8 +63,10 @@ runs:
     - name: Resolve summary text
       id: resolve-summary
       shell: bash
+      env:
+        INPUT_SUMMARY: ${{ inputs.summary }}
       run: |
-        resolved_summary="${{ inputs.summary }}"
+        resolved_summary="$INPUT_SUMMARY"
 
         generated_summary=""
         generated_findings=""
@@ -120,7 +122,7 @@ runs:
               | "Total: \($total) (Critical: \($critical), High: \($high), Medium: \($medium), Low: \($low))"
                 + (if $s != "" then "\n" + $s else "" end)
                 + (if $f != "" then "\nTop findings shown: \($shown) of \($available)\nFindings:\n" + $f else "" end)
-            ' snyk-results.json 2>/dev/null || true)
+            ' snyk-results.json) || echo "::warning::Could not generate Snyk summary from JSON." >&2
 
           generated_findings=$(jq -r '
               def roots:
@@ -146,80 +148,91 @@ runs:
                   id: (.id // "issue"),
                   severity: sev(.),
                   component: ((.packageName // .name // "unknown") + "@" + (.version // "unknown")),
-                  cve: (((.identifiers.CVE // []) | map(tostring) | unique) | join(", ")),
+                  cve: ((.identifiers.CVE // []) | map(tostring) | unique),
                   disclosure: ((.disclosureTime // .publicationTime // .creationTime // "") | tostring | .[0:10])
                 })
               | map(select(.severity == "critical" or .severity == "high"))
-              | unique_by(.id + "|" + .severity + "|" + .component + "|" + .cve + "|" + .disclosure)
+              | unique_by(.id + "|" + .severity + "|" + .component + "|" + (.cve | join(", ")) + "|" + .disclosure)
               | sort_by(rank(.severity), .id)
               as $all_findings
-              | ($all_findings | .[:10]) as $top_findings
-              | if ($top_findings | length) == 0 then ""
+              | def cell: tostring | gsub("[\r\n]"; " ") | gsub("[|]"; "\\|");
+              def snyk_link:
+                if test("^SNYK-[A-Za-z0-9-]+$") then "[\(.)](https://security.snyk.io/vuln/\(.))" else cell end;
+              def cve_link:
+                if test("^CVE-[0-9]{4}-[0-9]{4,}$") then "[\(.)](https://www.cve.org/CVERecord?id=\(.))" else cell end;
+              if ($all_findings | length) == 0 then ""
                 else
-                  "Top findings shown: " + (($top_findings | length) | tostring) + " of " + (($all_findings | length) | tostring)
-                  + "\nFindings:\n"
-                  + ($top_findings | map("- " + .id + " [" + .severity + "] (" + .component + ") CVE: " + (if .cve == "" then "n/a" else .cve end) + " Disclosure: " + (if .disclosure == "" then "n/a" else .disclosure end)) | join("\n"))
+                  "| Severity | ID | Component | CVE | Disclosure |\n"
+                  + "| --- | --- | --- | --- | --- |\n"
+                  + ($all_findings | map("| " + (.severity | cell) + " | " + (.id | snyk_link) + " | " + (.component | cell) + " | " + (.cve | if length == 0 then "n/a" else map(cve_link) | join(", ") end) + " | " + (if .disclosure == "" then "n/a" else .disclosure | cell end) + " |") | join("\n"))
                 end
-            ' snyk-results.json 2>/dev/null || true)
+            ' snyk-results.json) || echo "::warning::Could not generate Snyk findings table from JSON." >&2
         fi
 
         if [[ "$resolved_summary" == "true" || "$resolved_summary" == "false" || -z "$resolved_summary" ]]; then
           resolved_summary="$generated_summary"
-        elif [[ "$resolved_summary" != *"Findings:"* && "$resolved_summary" != *"CVE:"* && -n "$generated_findings" ]]; then
-          resolved_summary+=$'\n'
-          resolved_summary+="$generated_findings"
         fi
 
         if [[ -z "$resolved_summary" || "$resolved_summary" == "true" || "$resolved_summary" == "false" ]]; then
           resolved_summary="Vulnerabilities found. Detailed summary unavailable."
         fi
 
-        {
-          echo "summary<<EOF"
-          echo "$resolved_summary"
-          echo "EOF"
-        } >> "$GITHUB_OUTPUT"
+        if [[ -n "$generated_findings" ]]; then
+          resolved_summary="${resolved_summary%%$'\nTop findings shown:'*}"
+          resolved_summary="${resolved_summary%%$'\nFindings:'*}"
+        fi
 
-    - uses: slackapi/slack-github-action@03ea5433c137af7c0495bc0cad1af10403fc800c # v3.0.2
-      if: steps.resolve-summary.outputs.summary == ''
-      with:
-        method: chat.postMessage
-        token: ${{ inputs.SLACK_BOT_TOKEN }}
-        payload: |
-          channel: ${{ inputs.channel_id }}
-          text: "*${{ inputs.title }}* ${{ inputs.warningOnly == 'true' && 'completed with findings' || 'failed' }}"
-          blocks:
-            - type: section
-              text:
-                type: mrkdwn
-                text: "${{ inputs.warningOnly == 'true' && ':warning:' || ':no_entry:' }} Github Workflow ${{ github.workflow }} ${{ inputs.warningOnly == 'true' && 'completed with findings' || 'failed' }}"
-            - type: section
-              fields:
-                - type: mrkdwn
-                  text: "*Code scanning:*\n<${{ github.server_url }}/${{ github.repository }}/security/code-scanning>"
-            - type: section
-              fields:
-                - type: mrkdwn
-                  text: "*Workflow:*\n<${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}|${{ github.workflow }}>"
-                - type: mrkdwn
-                  text: "*Job:*\n${{ github.job }}"
-                - type: mrkdwn
-                  text: "*Repo:*\n${{ github.repository }}"
-                - type: mrkdwn
-                  text: "*Project:*\n${{ steps.resolve-project.outputs.project_name }}"
-                - type: mrkdwn
-                  text: "*Scan type:*\n${{ inputs.scan_context != '' && inputs.scan_context || 'n/a' }}"
+        {
+          printf '## Snyk scan summary\n\n```\n%s\n```\n' "$resolved_summary"
+          if [[ -n "$generated_findings" ]]; then
+            printf '\n%s\n' "$generated_findings"
+          fi
+        } >> "$GITHUB_STEP_SUMMARY"
+
+        counts=$'*Summary*\nCounts unavailable'
+        counts_pattern='^Total: ([0-9]+) \(Critical: ([0-9]+), High: ([0-9]+), Medium: ([0-9]+), Low: ([0-9]+)\)$'
+        while IFS= read -r line; do
+          if [[ "$line" =~ $counts_pattern && ${#line} -le 200 ]]; then
+            printf -v counts '*Summary*\n%s total vulnerabilities found:\n\n- :cross-red: *%s CRITICAL*\n- :warning: *%s HIGH*\n- :sign-warning: %s MEDIUM\n- :information-source: %s LOW' \
+              "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${BASH_REMATCH[3]}" "${BASH_REMATCH[4]}" "${BASH_REMATCH[5]}"
+            break
+          fi
+        done <<< "$resolved_summary"$'\n'"$generated_summary"
+        counts_json=$(printf '%s' "$counts" | jq -Rs '.')
+        echo "counts_json=${counts_json}" >> "$GITHUB_OUTPUT"
+
+    - name: Resolve workflow summary permalink
+      id: summary-link
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        breakdown_link="Full breakdown link unavailable"
+        if job_ids=$(gh api --paginate \
+          "/repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/attempts/${GITHUB_RUN_ATTEMPT}/jobs?per_page=100" \
+          --jq '.jobs[] | select(.status == "in_progress" and .runner_name == env.RUNNER_NAME) | .id'); then
+          if [[ "$job_ids" =~ ^[0-9]+$ ]]; then
+            summary_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/attempts/${GITHUB_RUN_ATTEMPT}#summary-${job_ids}"
+            breakdown_link="<${summary_url}|See full breakdown>"
+          else
+            echo "::warning::Could not uniquely identify the current job for the summary link."
+          fi
+        else
+          echo "::warning::Could not retrieve workflow jobs for the summary link; actions:read permission is required."
+        fi
+        echo "breakdown_link=${breakdown_link}" >> "$GITHUB_OUTPUT"
 
     - name: Prepare summary payload
-      if: steps.resolve-summary.outputs.summary != ''
       id: prepare-summary
       shell: bash
+      env:
+        COUNTS_JSON: ${{ steps.resolve-summary.outputs.counts_json }}
+        BREAKDOWN_LINK: ${{ steps.summary-link.outputs.breakdown_link }}
       run: |
-        summary_json=$(printf '%s' "${{ steps.resolve-summary.outputs.summary }}" | jq -Rs '"*Summary*\n```\n" + (gsub("\\r"; "")) + "\n```"')
+        summary_json=$(jq -cn --argjson counts "$COUNTS_JSON" --arg link "$BREAKDOWN_LINK" '$counts + "\n" + $link')
         echo "summary_json=${summary_json}" >> "$GITHUB_OUTPUT"
 
     - uses: slackapi/slack-github-action@03ea5433c137af7c0495bc0cad1af10403fc800c # v3.0.2
-      if: steps.resolve-summary.outputs.summary != ''
       with:
         method: chat.postMessage
         token: ${{ inputs.SLACK_BOT_TOKEN }}
@@ -237,8 +250,6 @@ runs:
                   text: "*Code scanning:*\n<${{ github.server_url }}/${{ github.repository }}/security/code-scanning>"
             - type: section
               fields:
-                - type: mrkdwn
-                  text: "*Workflow:*\n<${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}|${{ github.workflow }}>"
                 - type: mrkdwn
                   text: "*Job:*\n${{ github.job }}"
                 - type: mrkdwn

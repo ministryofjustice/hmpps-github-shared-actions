@@ -189,15 +189,16 @@ runs:
           fi
         } >> "$GITHUB_STEP_SUMMARY"
 
-        counts="Counts unavailable"
-        counts_pattern='^Total: [0-9]+ \(Critical: [0-9]+, High: [0-9]+, Medium: [0-9]+, Low: [0-9]+\)$'
+        counts=$'*Summary*\nCounts unavailable'
+        counts_pattern='^Total: ([0-9]+) \(Critical: ([0-9]+), High: ([0-9]+), Medium: ([0-9]+), Low: ([0-9]+)\)$'
         while IFS= read -r line; do
           if [[ "$line" =~ $counts_pattern && ${#line} -le 200 ]]; then
-            counts="$line"
+            printf -v counts '*Summary*\n%s total vulnerabilities found:\n\n- :cross-red: *%s CRITICAL*\n- :warning: *%s HIGH*\n- :sign-warning: %s MEDIUM\n- :information-source: %s LOW' \
+              "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${BASH_REMATCH[3]}" "${BASH_REMATCH[4]}" "${BASH_REMATCH[5]}"
             break
           fi
         done <<< "$resolved_summary"$'\n'"$generated_summary"
-        counts_json=$(printf '%s' "$counts" | jq -Rs '"*Summary*\n```\n" + . + "\n```"')
+        counts_json=$(printf '%s' "$counts" | jq -Rs '.')
         echo "counts_json=${counts_json}" >> "$GITHUB_OUTPUT"
 
     - name: Resolve workflow summary permalink
@@ -206,19 +207,30 @@ runs:
       env:
         GH_TOKEN: ${{ github.token }}
       run: |
-        link="Job summary link unavailable"
+        breakdown_link="Full breakdown link unavailable"
         if job_ids=$(gh api --paginate \
           "/repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/attempts/${GITHUB_RUN_ATTEMPT}/jobs?per_page=100" \
           --jq '.jobs[] | select(.status == "in_progress" and .runner_name == env.RUNNER_NAME) | .id'); then
           if [[ "$job_ids" =~ ^[0-9]+$ ]]; then
-            link="<${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/attempts/${GITHUB_RUN_ATTEMPT}#summary-${job_ids}|View Snyk summary>"
+            summary_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/attempts/${GITHUB_RUN_ATTEMPT}#summary-${job_ids}"
+            breakdown_link="<${summary_url}|See full breakdown>"
           else
             echo "::warning::Could not uniquely identify the current job for the summary link."
           fi
         else
           echo "::warning::Could not retrieve workflow jobs for the summary link; actions:read permission is required."
         fi
-        echo "link=${link}" >> "$GITHUB_OUTPUT"
+        echo "breakdown_link=${breakdown_link}" >> "$GITHUB_OUTPUT"
+
+    - name: Prepare summary payload
+      id: prepare-summary
+      shell: bash
+      env:
+        COUNTS_JSON: ${{ steps.resolve-summary.outputs.counts_json }}
+        BREAKDOWN_LINK: ${{ steps.summary-link.outputs.breakdown_link }}
+      run: |
+        summary_json=$(jq -cn --argjson counts "$COUNTS_JSON" --arg link "$BREAKDOWN_LINK" '$counts + "\n" + $link')
+        echo "summary_json=${summary_json}" >> "$GITHUB_OUTPUT"
 
     - uses: slackapi/slack-github-action@03ea5433c137af7c0495bc0cad1af10403fc800c # v3.0.2
       with:
@@ -239,8 +251,6 @@ runs:
             - type: section
               fields:
                 - type: mrkdwn
-                  text: "*Workflow:*\n${{ steps.summary-link.outputs.link }}"
-                - type: mrkdwn
                   text: "*Job:*\n${{ github.job }}"
                 - type: mrkdwn
                   text: "*Repo:*\n${{ github.repository }}"
@@ -251,4 +261,4 @@ runs:
             - type: section
               text:
                 type: mrkdwn
-                text: ${{ steps.resolve-summary.outputs.counts_json }}
+                text: ${{ steps.prepare-summary.outputs.summary_json }}
